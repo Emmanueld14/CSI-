@@ -1,0 +1,10 @@
+node_modules
+dist
+.DS_Store
+*.local
+.vite
+.turbo
+.venv
+models/
+__pycache__/
+*.pyc
