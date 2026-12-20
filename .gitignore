@@ -4,3 +4,7 @@ dist
 *.local
 .vite
 .turbo
+.venv
+models/
+__pycache__/
+*.pyc

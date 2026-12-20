@@ -76,10 +76,56 @@ Amplitude for subcarrier `k` is `sqrt(imag^2 + real^2)`. A 20 MHz frame is often
 Choose **WebSocket**, keep or edit `ws://localhost:8765`, and press **Connect**. Each text frame is JSON:
 
 ```json
-{"timestamp": 1710000000000, "amplitudes": [1.2, 3.4], "variance": 0.8, "action": "walking", "confidence": 0.92}
+{
+  "timestamp": 1710000000000,
+  "amplitudes": [1.2, 3.4],
+  "variance": 0.8,
+  "rssi": -62,
+  "action": "Walking",
+  "confidence": 0.92,
+  "probabilities": {
+    "Empty Room": 0.01,
+    "Breathing": 0.02,
+    "Waving": 0.03,
+    "Walking": 0.92,
+    "Sitting/Standing": 0.02
+  }
+}
 ```
 
-`amplitudes` is required. `variance`, `action`, and `confidence` are optional. `confidence` is `0–1` (values above 1 are treated as a percent). When `action` is present, the current state uses that label and confidence instead of the local heuristic. Known action names: `empty`, `breathing`, `waving`, `walking`, `sitting` / `standing` (and a few aliases such as `empty_room`).
+`amplitudes` is required. When `action` is present, the current state, confidence, probability bars, and RSSI come from that packet. The in-page heuristic does not mix in or replace them. `confidence` is `0–1` (values above 1 are treated as a percent). Known action names include `Empty Room`, `Breathing`, `Waving`, `Walking`, and `Sitting/Standing`.
+
+## Python bridge
+
+`csi_bridge.py` reads CSI from serial or UDP and broadcasts the JSON above. It can also train a random forest on a CSV exported from the dashboard (`label` plus `sc_*`, `subcarrier_*`, or `amp_*`).
+
+```bash
+python -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+```
+
+Train on an export (80/20 stratified split, report printed, model saved):
+
+```bash
+python csi_bridge.py train --csv csi-vision-export.csv --out models/csi_rf.joblib
+```
+
+Stream from a USB serial radio. The default port is `/dev/tty.usbserial-0001`. Match `--baud` to the firmware (115200 here, often 921600 for esp-csi get-started):
+
+```bash
+python csi_bridge.py stream --source serial --port /dev/ttyUSB0 --baud 115200 --model models/csi_rf.joblib
+```
+
+Or listen for UDP datagrams (raw `CSI_DATA` lines, or JSON `{"amplitudes": [...], "rssi": -62}`):
+
+```bash
+python csi_bridge.py stream --source udp --udp-host 0.0.0.0 --udp-port 5005 --model models/csi_rf.joblib
+```
+
+Omit `--model` to use the variance / temporal-energy heuristic instead (`--threshold` defaults to 12).
+
+In the dashboard, select **WebSocket**, leave the URL at `ws://localhost:8765`, and press **Connect**. The badge should read **Connected**, and the action card should say **Backend label**.
 
 ## Exported CSV
 

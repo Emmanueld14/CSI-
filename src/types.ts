@@ -86,4 +86,5 @@ export type CsiPacket = {
   remoteAction?: string
   remoteConfidence?: number
   remoteVariance?: number
+  remoteScores?: ClassScores
 }

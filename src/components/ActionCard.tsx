@@ -15,12 +15,7 @@ export function ActionCard({ stats }: { stats: EngineStats }) {
   const Icon = stats.ready ? ICONS[stats.action] : ScanLine
   const color = stats.ready ? ACTION_COLOR[stats.action] : '#8b97a8'
   const percent = stats.ready ? `${Math.round(stats.confidence * 100)}%` : '—'
-  const note =
-    stats.unmappedRemote
-      ? 'Backend label · bars use the local heuristic'
-      : stats.source === 'backend'
-        ? 'Backend label'
-        : 'Local heuristic · last 20 packets'
+  const note = stats.source === 'backend' ? 'Backend label' : 'Local heuristic · last 20 packets'
 
   return (
     <Panel title="Action">

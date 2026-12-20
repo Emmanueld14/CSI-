@@ -9,7 +9,7 @@ import {
   type Mode,
   type Scenario,
 } from '../types'
-import { applyRemote, CLASS_WINDOW, classify } from '../lib/classify'
+import { CLASS_WINDOW, classify, decisionFromBackend } from '../lib/classify'
 import { buildLabeledCsv, downloadCsv, frameCap, type RecordedFrame } from '../lib/csv'
 import { drawHeatmap, drawWaveform } from '../lib/draw'
 import { parseCsiLine } from '../lib/parseCsi'
@@ -43,6 +43,7 @@ type PushInput = {
   remoteAction?: string
   remoteConfidence?: number
   remoteVariance?: number
+  remoteScores?: ClassScores
 }
 
 const ZERO_SCORES: ClassScores = {
@@ -163,6 +164,7 @@ export function useCsiEngine(options: EngineOptions) {
       remoteAction: input.remoteAction,
       remoteConfidence: input.remoteConfidence,
       remoteVariance: input.remoteVariance,
+      remoteScores: input.remoteScores,
     }
     ringRef.current.push(packet)
     sessionRef.current += 1
@@ -363,33 +365,45 @@ export function useCsiEngine(options: EngineOptions) {
       let unmappedRemote = false
 
       const scenePackets = recent.filter((packet) => packet.scene === sceneRef.current)
-      if (scenePackets.length >= CLASS_WINDOW) {
-        const local = classify(scenePackets, optionsRef.current.threshold, estimateHz(scenePackets))
-        const latest = scenePackets[scenePackets.length - 1]
-        variance =
-          mode === 'ws' && latest.remoteVariance !== undefined && Number.isFinite(latest.remoteVariance)
-            ? latest.remoteVariance
-            : local.variance
-        varianceRef.current = variance
-        if (mode === 'ws' && latest.remoteAction) {
-          const remote = applyRemote(local, latest.remoteAction, latest.remoteConfidence)
+      const backendPacket = mode === 'ws' ? latestBackendPacket(scenePackets) : undefined
+      const haveWindow = scenePackets.length >= CLASS_WINDOW
+      let classified = false
+      if (backendPacket) {
+        const backendVariance =
+          backendPacket.remoteVariance !== undefined && Number.isFinite(backendPacket.remoteVariance)
+            ? backendPacket.remoteVariance
+            : 0
+        const remote = decisionFromBackend(
+          backendPacket.remoteAction,
+          backendPacket.remoteConfidence,
+          backendPacket.remoteScores,
+          backendVariance,
+        )
+        if (remote) {
+          variance = backendVariance
           action = remote.result.action
           confidence = remote.result.confidence
           scores = remote.result.scores
-          source = remote.result.source
+          source = 'backend'
           if (remote.text) {
             actionText = remote.text.toUpperCase()
             unmappedRemote = true
-            scores = local.scores
           } else {
             actionText = ACTION_SHORT[action]
           }
-        } else {
-          action = local.action
-          confidence = local.confidence
-          scores = local.scores
-          actionText = ACTION_SHORT[action]
+          classified = true
         }
+      } else if (haveWindow) {
+        const local = classify(scenePackets, optionsRef.current.threshold, estimateHz(scenePackets))
+        variance = local.variance
+        action = local.action
+        confidence = local.confidence
+        scores = local.scores
+        actionText = ACTION_SHORT[action]
+        classified = true
+      }
+      if (classified) {
+        varianceRef.current = variance
         ready = true
         heldRef.current = { variance, action, actionText, confidence, scores, source, unmappedRemote }
 
@@ -617,6 +631,60 @@ function estimateHz(packets: CsiPacket[]): number {
   return clamp(1000 / dt, 5, 80)
 }
 
+function latestBackendPacket(packets: CsiPacket[]): CsiPacket | undefined {
+  for (let index = packets.length - 1; index >= 0; index -= 1) {
+    const packet = packets[index]
+    if (packet.remoteAction || packet.remoteScores) return packet
+  }
+  return undefined
+}
+
+function parseProbabilities(raw: unknown): ClassScores | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const scores: ClassScores = { empty: 0, breathing: 0, waving: 0, walking: 0, sitting: 0 }
+  let saw = false
+  let percent = false
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    const action = mapProbabilityKey(key)
+    const number = typeof value === 'number' ? value : Number(value)
+    if (!action || !Number.isFinite(number)) continue
+    if (number > 1) percent = true
+    scores[action] += number
+    saw = true
+  }
+  if (!saw) return undefined
+  if (percent) {
+    for (const name of Object.keys(scores) as (keyof ClassScores)[]) scores[name] /= 100
+  }
+  for (const name of Object.keys(scores) as (keyof ClassScores)[]) {
+    scores[name] = clamp(scores[name], 0, 1)
+  }
+  return scores
+}
+
+function mapProbabilityKey(key: string): keyof ClassScores | null {
+  const normalized = key
+    .trim()
+    .toLowerCase()
+    .replace(/[()]/g, '')
+    .replace(/[\s/\\-]+/g, '_')
+    .replace(/_+/g, '_')
+  const table: Record<string, keyof ClassScores> = {
+    empty: 'empty',
+    empty_room: 'empty',
+    breathing: 'breathing',
+    breath: 'breathing',
+    waving: 'waving',
+    walking: 'walking',
+    walk: 'walking',
+    sitting: 'sitting',
+    standing: 'sitting',
+    sitting_standing: 'sitting',
+    sit_stand: 'sitting',
+  }
+  return table[normalized] ?? null
+}
+
 function parseSocketPacket(data: string): PushInput | null {
   try {
     const message = JSON.parse(data) as {
@@ -625,6 +693,7 @@ function parseSocketPacket(data: string): PushInput | null {
       action?: unknown
       confidence?: unknown
       rssi?: unknown
+      probabilities?: unknown
     }
     if (!message || !Array.isArray(message.amplitudes) || message.amplitudes.length === 0) return null
     if (message.amplitudes.length > 1024) return null
@@ -646,6 +715,7 @@ function parseSocketPacket(data: string): PushInput | null {
           : undefined,
       remoteVariance:
         typeof message.variance === 'number' && Number.isFinite(message.variance) ? message.variance : undefined,
+      remoteScores: parseProbabilities(message.probabilities),
     }
   } catch {
     return null

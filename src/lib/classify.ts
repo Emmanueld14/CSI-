@@ -61,44 +61,42 @@ export function classify(frames: AmpFrame[], threshold: number, sampleHz: number
   }
 }
 
-export function applyRemote(
-  local: ClassResult,
+/** Backend label only. Scores come from `probabilities`, never from the local heuristic. */
+export function decisionFromBackend(
   remoteAction: string | undefined,
   remoteConfidence: number | undefined,
-): { result: ClassResult; text: string | null } {
-  const mapped = remoteAction ? mapAction(remoteAction) : null
-  if (!remoteAction || remoteConfidence === undefined || !Number.isFinite(remoteConfidence)) {
-    return { result: local, text: mapped ? null : remoteAction ?? null }
-  }
+  remoteScores: ClassScores | undefined,
+  variance: number,
+): { result: ClassResult; text: string | null } | null {
+  if (!remoteAction && !remoteScores) return null
 
-  const confidence = clamp(remoteConfidence > 1 ? remoteConfidence / 100 : remoteConfidence, 0, 1)
-  if (!mapped) {
-    return {
-      result: { ...local, confidence, source: 'backend' },
-      text: remoteAction,
+  const scores = remoteScores ? { ...remoteScores } : EMPTY_SCORES()
+  const mapped = remoteAction ? mapAction(remoteAction) : null
+  let action: Action = mapped ?? 'empty'
+  if (!mapped && remoteScores) {
+    let best = -1
+    for (const name of ACTIONS) {
+      if (scores[name] > best) {
+        best = scores[name]
+        action = name
+      }
     }
   }
 
-  const scores = EMPTY_SCORES()
-  const others = ACTIONS.filter((name) => name !== mapped)
-  const rest = others.reduce((sum, name) => sum + local.scores[name], 0)
-  scores[mapped] = confidence
-  if (rest <= 1e-8) {
-    const share = (1 - confidence) / others.length
-    for (const name of others) scores[name] = share
+  let confidence = 0
+  if (remoteConfidence !== undefined && Number.isFinite(remoteConfidence)) {
+    confidence = clamp(remoteConfidence > 1 ? remoteConfidence / 100 : remoteConfidence, 0, 1)
+  } else if (mapped) {
+    confidence = scores[mapped]
   } else {
-    for (const name of others) scores[name] = (1 - confidence) * (local.scores[name] / rest)
+    confidence = Math.max(...ACTIONS.map((name) => scores[name]))
   }
 
+  if (!remoteScores && mapped) scores[mapped] = confidence
+
   return {
-    result: {
-      action: mapped,
-      confidence,
-      scores,
-      variance: local.variance,
-      source: 'backend',
-    },
-    text: null,
+    result: { action, confidence, scores, variance, source: 'backend' },
+    text: remoteAction && !mapped ? remoteAction : null,
   }
 }
 

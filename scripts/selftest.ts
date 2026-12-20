@@ -1,4 +1,4 @@
-import { classify, extractFeatures, mapAction, DEFAULT_THRESHOLD } from '../src/lib/classify'
+import { classify, decisionFromBackend, extractFeatures, mapAction, DEFAULT_THRESHOLD } from '../src/lib/classify'
 import { parseCsiLine } from '../src/lib/parseCsi'
 import { createSimulator, PACKET_HZ, type SimFrame } from '../src/lib/simulate'
 import type { Scenario } from '../src/types'
@@ -42,6 +42,17 @@ function parserChecks() {
   assert(parseCsiLine(torn) === null, 'length mismatch rejected')
   assert(mapAction('Sitting / Standing') === 'sitting', 'alias')
   assert(mapAction('WALKING') === 'walking', 'walk alias')
+  const backend = decisionFromBackend(
+    'Walking',
+    0.92,
+    { empty: 0.01, breathing: 0.02, waving: 0.03, walking: 0.9, sitting: 0.04 },
+    14,
+  )
+  assert(backend?.result.source === 'backend', 'backend source')
+  assert(backend?.result.action === 'walking', 'backend action')
+  assert(backend?.result.confidence === 0.92, 'backend confidence')
+  assert(backend?.result.scores.walking === 0.9, 'backend probabilities kept')
+  assert(backend?.text === null, 'mapped action has no raw text')
   console.log('parser ok')
 }
 
